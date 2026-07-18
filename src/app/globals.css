@@ -1,0 +1,80 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: light;
+  --hero-glow: radial-gradient(circle at top right, rgba(197, 109, 77, 0.3), transparent 35%);
+  --hero-fade: linear-gradient(135deg, rgba(37, 95, 90, 0.95), rgba(30, 31, 28, 0.92));
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  min-height: 100%;
+  background:
+    var(--hero-glow),
+    linear-gradient(180deg, #faf6ef 0%, #f2efe6 45%, #ece6d8 100%);
+  color: #1e1f1c;
+}
+
+body {
+  font-family: var(--font-manrope), system-ui, sans-serif;
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+.headline {
+  font-family: var(--font-cormorant), serif;
+}
+
+.page-shell {
+  position: relative;
+}
+
+.page-shell::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  background-image:
+    linear-gradient(rgba(255, 255, 255, 0.16) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.12) 1px, transparent 1px);
+  background-size: 100px 100px;
+  opacity: 0.18;
+  pointer-events: none;
+}
+
+.glass-card {
+  border: 1px solid rgba(255, 255, 255, 0.55);
+  background: rgba(248, 245, 238, 0.78);
+  backdrop-filter: blur(18px);
+}
+
+.hero-panel {
+  background:
+    linear-gradient(120deg, rgba(216, 195, 165, 0.18), rgba(255, 255, 255, 0.08)),
+    var(--hero-fade);
+}
+
+.fade-up {
+  animation: fade-up 600ms ease-out both;
+}
+
+@keyframes fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(18px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}

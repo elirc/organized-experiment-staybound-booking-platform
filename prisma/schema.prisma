@@ -1,0 +1,206 @@
+// What this file does:
+// Defines the relational source of truth for listings, bookings, payments, reviews, audit logs, and roles.
+// What calls it:
+// Prisma Client generation, repositories under src/repositories, and docs that trace domain ownership.
+// What it calls:
+// PostgreSQL via Prisma's schema compiler and generated client.
+// One thing a junior engineer would likely get wrong when writing something similar:
+// Modeling booking state without related payment, audit, and availability entities, which makes later invariants much harder to enforce.
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  GUEST
+  HOST
+  ADMIN
+}
+
+enum ListingStatus {
+  DRAFT
+  PUBLISHED
+  ARCHIVED
+}
+
+enum CancellationPolicy {
+  FLEXIBLE
+  MODERATE
+  STRICT
+}
+
+enum BookingStatus {
+  REQUESTED
+  APPROVED
+  REJECTED
+  PAID
+  CANCELLED
+  COMPLETED
+}
+
+enum PricingAdjustmentType {
+  PERCENTAGE
+  FIXED_AMOUNT
+}
+
+enum AvailabilityBlockReason {
+  HOST_BLOCK
+  MAINTENANCE
+}
+
+enum PaymentStatus {
+  INITIATED
+  CAPTURED
+  REFUNDED
+  VOIDED
+}
+
+enum AuditEntityType {
+  BOOKING
+  LISTING
+  REVIEW
+  PAYMENT
+}
+
+model User {
+  id              String     @id
+  email           String     @unique
+  name            String
+  role            UserRole
+  createdAt       DateTime   @default(now())
+  listings        Listing[]
+  bookings        Booking[]  @relation("BookingGuest")
+  reviewsWritten  Review[]   @relation("ReviewAuthor")
+  reviewsReceived Review[]   @relation("ReviewRecipient")
+  auditEntries    AuditLog[]
+}
+
+model Listing {
+  id                   String               @id @default(cuid())
+  hostId               String
+  title                String
+  city                 String
+  country              String
+  description          String
+  baseNightlyRateCents Int
+  cleaningFeeCents     Int                  @default(0)
+  serviceFeeCents      Int                  @default(0)
+  maxGuests            Int
+  status               ListingStatus        @default(DRAFT)
+  cancellationPolicy   CancellationPolicy
+  heroImageUrl         String?
+  createdAt            DateTime             @default(now())
+  updatedAt            DateTime             @updatedAt
+  host                 User                 @relation(fields: [hostId], references: [id])
+  bookings             Booking[]
+  pricingRules         SeasonalPricingRule[]
+  availabilityBlocks   AvailabilityBlock[]
+  reviews              Review[]
+
+  @@index([city, country, status])
+  @@index([hostId, status])
+}
+
+model SeasonalPricingRule {
+  id              String                @id @default(cuid())
+  listingId       String
+  label           String
+  startDate       DateTime
+  endDate         DateTime
+  adjustmentType  PricingAdjustmentType
+  adjustmentValue Int
+  createdAt       DateTime              @default(now())
+  listing         Listing               @relation(fields: [listingId], references: [id], onDelete: Cascade)
+
+  @@index([listingId, startDate, endDate])
+}
+
+model AvailabilityBlock {
+  id        String                  @id @default(cuid())
+  listingId String
+  startDate DateTime
+  endDate   DateTime
+  reason    AvailabilityBlockReason
+  note      String?
+  createdAt DateTime                @default(now())
+  listing   Listing                 @relation(fields: [listingId], references: [id], onDelete: Cascade)
+
+  @@index([listingId, startDate, endDate])
+}
+
+model Booking {
+  id                      String        @id @default(cuid())
+  listingId               String
+  guestId                 String
+  checkIn                 DateTime
+  checkOut                DateTime
+  guestCount              Int
+  status                  BookingStatus @default(REQUESTED)
+  subtotalCents           Int
+  cleaningFeeCents        Int
+  serviceFeeCents         Int
+  seasonalAdjustmentCents Int
+  totalCents              Int
+  cancellationReason      String?
+  createdAt               DateTime      @default(now())
+  updatedAt               DateTime      @updatedAt
+  approvedAt              DateTime?
+  paidAt                  DateTime?
+  cancelledAt             DateTime?
+  listing                 Listing       @relation(fields: [listingId], references: [id], onDelete: Cascade)
+  guest                   User          @relation("BookingGuest", fields: [guestId], references: [id])
+  payment                 Payment?
+  review                  Review?
+
+  @@index([listingId, status, checkIn, checkOut])
+  @@index([guestId, status])
+}
+
+// ⚠️ SENIOR NOTE: Booking totals are stored at write time so historical reservations do not drift when pricing rules change later.
+
+model Payment {
+  id                String        @id @default(cuid())
+  bookingId         String        @unique
+  providerReference String
+  amountCents       Int
+  status            PaymentStatus
+  processorPayload  Json?
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+  refundedAt        DateTime?
+  booking           Booking       @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+}
+
+model Review {
+  id          String   @id @default(cuid())
+  bookingId   String   @unique
+  listingId   String
+  authorId    String
+  recipientId String
+  rating      Int
+  body        String
+  createdAt   DateTime @default(now())
+  booking     Booking  @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  listing     Listing  @relation(fields: [listingId], references: [id], onDelete: Cascade)
+  author      User     @relation("ReviewAuthor", fields: [authorId], references: [id])
+  recipient   User     @relation("ReviewRecipient", fields: [recipientId], references: [id])
+
+  @@index([listingId, rating])
+}
+
+model AuditLog {
+  id         String          @id @default(cuid())
+  actorId    String?
+  entityType AuditEntityType
+  entityId   String
+  action     String
+  metadata   Json?
+  createdAt  DateTime        @default(now())
+  actor      User?           @relation(fields: [actorId], references: [id])
+
+  @@index([entityType, entityId, createdAt])
+}
