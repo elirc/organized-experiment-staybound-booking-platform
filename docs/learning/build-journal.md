@@ -71,6 +71,7 @@
   Junior: “I need a server-side check too.”
   Mid: “The overlap query should live in the same transaction as the write.”
   Senior: “You should re-read after the lock so you are not acting on stale state.”
+- Correction (retrospective): under the Serializable isolation used here, the re-read does not see data committed while waiting for the lock. Overbooking is still prevented, but by PostgreSQL's serialization check, and the losing request can receive a 500 instead of a 409. See the claims-vs-code table at the end of this file.
 
 ## Stage 5 — UI shell, React Query integration, and flow visibility
 - Built: `src/components/listings/listing-search.tsx`, `src/components/bookings/booking-panel.tsx`, `src/components/dashboard/host-inbox.tsx`, `src/components/dashboard/guest-trips.tsx`, and query hooks under `src/hooks/**`.
@@ -128,3 +129,27 @@
   `src/tests/auth-permission-enforcement.test.ts`: verify the failure occurs before any host-scoped repository read.
   `docs/learning/flow-traces.md`: verify the named functions match the actual code paths.
 - Stronger reviewer concern a junior might miss: Documentation that is not anchored to function names goes stale almost immediately.
+
+## Retrospective: claims vs code
+
+Each claim made in the stages and slices above, checked against the source. Finding numbers refer to `docs/architecture/README.md`.
+
+| Claim in this journal | Holds? | Evidence |
+| --- | --- | --- |
+| Stage 1: Prisma chosen for "explicit isolation levels" | Yes | four `Serializable` transactions, `src/services/bookingService.ts:135,191,261,345` |
+| Stage 2: money, pricing and audit are first-class tables | Yes | `prisma/schema.prisma:108-206` |
+| Stage 3: "auth explicit in every route" | Partly. Every protected route calls `getSessionUser()`, but the identity is taken from a client header | `src/lib/auth/session.ts:22-25` (F2) |
+| Stage 4: transaction + lock + re-check is "correct under concurrency" | Overbooking is prevented, but not by the mechanism described: the re-read sees the pre-lock snapshot, and a losing race often ends as a 500 serialization failure rather than a 409 | `bookingService.ts:143,151,153`; `src/lib/http/api.ts:45-53` (F3) |
+| Stage 4, senior quote: "re-read after the lock so you are not acting on stale state" | Not under Serializable isolation, where the snapshot is fixed by the first statement | same as above |
+| Stage 6: tests cover permission, validation, state transitions, owner scoping | Yes, one test each; the validation test cannot load | `src/tests/*.test.ts` (F1) |
+| Slice 1: verify `Payment.bookingId` and `Review.bookingId` are unique | Yes | `schema.prisma:167,180` |
+| Slice 2: `runRoute` keeps response shapes consistent | For `ZodError` and `AppError` only; Prisma and JSON-parse errors become a bare 500 | `api.ts:23-53` |
+| Slice 3: search avoids an N+1 loop | Yes, one `findMany` with includes; at the cost of loading every booking of every listing | `src/repositories/listingRepository.ts:76-105` |
+| Slice 3: approved/paid bookings and blocks are both treated as unavailable in search | Yes | `src/services/listingService.ts:56-64` |
+| Slice 3: seasonal adjustments apply per night | Yes, and percentage rules round per night | `src/lib/pricing/pricingEngine.ts:41-62` |
+| Slice 4: overlap uses `checkIn < other.checkOut` and `checkOut > other.checkIn` | Yes | `src/repositories/bookingRepository.ts:68-73` |
+| Slice 4: refunds use stored totals and never refund the service fee | Yes | `src/services/cancellationService.ts:26-37` |
+| Slice 4: cancellation is "safe" | The state change is; the refund record is lossy (F5), host cancellations use the guest policy (F7), and stays can be cancelled after checkout (F6) | `bookingService.ts:285-319` |
+| Slice 5: docs anchored to function names stay accurate | Mostly. The ER diagram showed `Booking ||--|| Payment` (it is optional), and several traces showed routes returning 200/400 that cannot currently load; both have been corrected | `docs/architecture/domain-model.md`, `request-lifecycle.md` |
+
+What was not built, though the schema or comments suggest it: a way to create availability blocks or pricing rules, a `COMPLETED` transition, listing archiving, payment voiding, real authentication, a `.env.example`, and any database-backed test.

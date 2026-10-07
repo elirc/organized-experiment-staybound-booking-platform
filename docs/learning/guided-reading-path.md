@@ -71,3 +71,34 @@
 **What to look for:** The test exercises the host inbox route and proves that a guest actor is rejected before host-scoped reads happen.
 **What to trace:** Calls `src/app/api/dashboard/host-bookings/route.ts`; that route calls `src/services/bookingService.ts` which calls `src/lib/guards/authorization.ts`.
 **What a junior would likely miss:** Good tests lock down where a request is rejected, not just that “something failed.”
+
+## Corrections to the steps above
+
+- **Step 2:** `src/app/api/listings/route.ts` calls `getSessionUser()` only in `POST` (`:31`); search (`GET`, `:19-27`) is public. And the "transport value is not the trusted identity" point is weaker than it sounds: any client can send any user id in `x-demo-user-id` (`src/lib/auth/session.ts:23`).
+- **Step 4:** the schema file cannot be imported at all today; `dateRangeSchema.extend` is not a function in Zod 3 (finding F1 in `docs/architecture/README.md`). Read it as an example of the bug, then read `src/lib/validation/common.ts:16-24` to see why.
+- **Step 9:** "Availability is checked multiple times" is true for bookings. Availability blocks are checked once, at request time (`src/services/bookingService.ts:89-95`).
+
+## Goal and Check ladder
+
+Work through these in order. Each Check is something you can confirm by reading the cited lines or running a copied function with `node`.
+
+1. **Goal:** name the six booking statuses and which ones block inventory.
+   **Check:** `prisma/schema.prisma:36-43`; only `APPROVED` and `PAID` block (`src/repositories/bookingRepository.ts:40`). `REQUESTED` does not, so several guests can request the same dates.
+2. **Goal:** explain why `2026-10-10` to `2026-10-12` and `2026-10-12` to `2026-10-14` do not conflict.
+   **Check:** `bookingRepository.ts:68-73` uses strict `lt`/`gt`; the copied `overlaps()` printed `false` for those ranges.
+3. **Goal:** say which transaction statement takes the snapshot in `approveBooking()`.
+   **Check:** `bookingService.ts:143`, before the lock at `:151`. Then explain why the re-read at `:153` cannot see a commit that happened while waiting.
+4. **Goal:** list every external side effect inside a transaction.
+   **Check:** `capturePayment` (`:228-232`) and `refundPayment` (`:306-309`). Nothing else leaves the process.
+5. **Goal:** compute the seeded booking's refund if the guest cancels five calendar days before check-in.
+   **Check:** MODERATE at 5 days is 100 % of `72,000 + 0 + 4,500` = 76,500 cents; 2,200 is kept (`src/services/cancellationService.ts:26-37`, `:45-50`). Then notice that the seed has no `Payment` row, so the real code refunds nothing (`bookingService.ts:294`).
+6. **Goal:** predict the HTTP status for a malformed JSON body on `POST /api/reviews`.
+   **Check:** `await request.json()` throws a `SyntaxError` at `src/app/api/reviews/route.ts:19`, which is neither `ZodError` nor `AppError`, so 500 (`src/lib/http/api.ts:45-53`).
+7. **Goal:** find every role that can approve a booking.
+   **Check:** the listing's host and any admin (`src/lib/guards/authorization.ts:22-30`).
+8. **Goal:** find where `COMPLETED` is set.
+   **Check:** nowhere. `grep -rn COMPLETED src` shows only the state machine and the review service.
+9. **Goal:** fix F1 on paper.
+   **Check:** your version calls `.refine()` last, after `.extend()` or `.partial()`, and keeps the `path: ["checkOut"]` so the error still points at the right field.
+10. **Goal:** write the exclusion constraint that would make the database enforce no-overlap.
+    **Check:** it uses `EXCLUDE USING gist ("listingId" WITH =, tsrange("checkIn", "checkOut", '[)') WITH &&) WHERE (status IN ('APPROVED','PAID'))`, requires `btree_gist`, and uses `tsrange` because the columns are `TIMESTAMP(3)` without time zone (`prisma/migrations/0001_init/migration.sql:61-62`).

@@ -62,3 +62,23 @@
 - What it calls: `src/lib/auth/session.ts`, `src/lib/validation/bookingSchemas.ts`, `src/services/bookingService.ts`, and `src/lib/http/api.ts`.
 - What would break or become insecure if this file were wrong: A malformed or unauthorized approval request could update booking status without workflow safeguards.
 - What a junior engineer would likely miswrite here: Changing booking status in the route instead of delegating to the service.
+
+## Senior review table
+
+What a careful reviewer would flag in each load-bearing file today, with evidence. Finding numbers refer to `docs/architecture/README.md`.
+
+| File | Verdict | Evidence | Suggested change |
+| --- | --- | --- | --- |
+| `prisma/schema.prisma` and the migration | Sound shape, no database-level invariants | No `CHECK` or `EXCLUDE` in `migration.sql`; dates are `TIMESTAMP(3)` (`:61-62`) | Exclusion constraint on approved/paid ranges; `CHECK ("checkOut" > "checkIn")`; consider `DATE` columns for stay dates |
+| `src/lib/auth/session.ts` | Demo only | Header wins over everything (`:22-25`) | Replace with a verified session before any real use (F2) |
+| `src/lib/guards/authorization.ts` | Correct and small | 3 guards (`:16-40`); role matrix reproduced | Keep; add the HOST-with-guest-id case to tests |
+| `src/lib/validation/common.ts` and the two schema files that extend it | **Broken at import** | `ZodEffects` has no `extend`/`partial` (F1, reproduced) | Refine after composing |
+| `src/repositories/bookingRepository.ts` | Correct query, weak isolation story | Half-open overlap (`:68-73`); lock (`:45`); `upsertPayment` overwrites (`:107-120`) | Store refunds separately or add `refundedAmountCents` (F5) |
+| `src/services/bookingStateMachine.ts` | Correct as a graph | 7 allowed edges of 36 | Add time-aware rules in the service (no cancel after checkout) or a job that sets `COMPLETED` (F6) |
+| `src/services/bookingService.ts` | The right structure; four concrete problems | Snapshot before lock (`:143` vs `:151`, F3); provider calls inside the transaction (`:228`, `:306`, F4); host cancel uses guest policy (`:294-303`, F7); blocks not re-checked (`:89-95` only, F10) | Map `P2034` to 409 or retry; move provider calls to an outbox or after commit with an idempotency key; branch refund on `isHostDecision` |
+| `src/lib/pricing/pricingEngine.ts` | Integer cents done right; date handling fragile | `checkOut - 24h` loop in local time (`:33-36`, F8, F9) | Treat stay dates as calendar dates (`YYYY-MM-DD`) end to end and reject non-midnight inputs |
+| `src/services/cancellationService.ts` | Clear policy table | FLEXIBLE floor of 50 % (`:44`); local-time day count (`:25`) | Return 0 once `daysBeforeCheckIn < 0` if that is the intended policy |
+| `src/services/listingService.ts` | Correct filters, scales poorly | Loads every published listing with all bookings and reviews, then filters in memory (`:48-113`) | Push date and price filters into SQL when data grows |
+| `src/app/api/listings/route.ts` | Thin and readable, currently down | Imports the broken schema (F1); public `GET` returns host email via the include (F12) | Fix F1; narrow the host `select` |
+| `src/app/api/bookings/[bookingId]/approve/route.ts` | Model route | Actor, parse, delegate (`:21-24`) | None beyond F1 |
+| `src/lib/http/api.ts` | Good envelope, missing mappings | Only `ZodError` and `AppError` are mapped (`:23-43`) | Map Prisma `P2002`/`P2034` and JSON `SyntaxError` to 409/400 |
